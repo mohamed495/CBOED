@@ -38,6 +38,7 @@ Early development — `0.x` means the API is unstable and may change.
 |`optim/` — greedy design selection (Schur-complement based)|implemented|
 |`estimators/` — Laplace, nested Monte Carlo (standard + goal-oriented), VNMC, PCE|implemented|
 |`viz/` — reconstruction, spectrum, bounds, design plots|implemented|
+|`randomized_nla/` — Rademacher and standard Gaussian probe vectors|foundation|
 |`surrogates/` — neural forward surrogates|planned (optional deps only, no code yet)|
 
 ---
@@ -152,6 +153,28 @@ cboed/
 main entry point: it sweeps $\lambda$ and the standard/goal-oriented cases, compares the three
 diagnostic methods (gradient, affine, affine+NN), and writes the reconstruction, spectrum, and
 bound figures used in the manuscript.
+
+### Matrix-free linear operators
+
+`cboed.core.linear_operator.LinearizedOperator` represents a real linear map
+with shape `(n_out, n_in)`. Its `matvec(v)` accepts a vector of shape
+`(n_in,)`, and `rmatvec(w)` applies the transpose to a vector of shape
+`(n_out,)`. The free functions `matmat(operator, V)` and
+`rmatmat(operator, W)` apply the map or its transpose to column-stored
+vectors: `V` has shape `(n_in, k)` and the result has shape `(n_out, k)`;
+`W` has shape `(n_out, k)` and the result has shape `(n_in, k)`. They are
+available from `cboed.core.linear_operator`; `cboed.core` does not re-export
+its submodule APIs.
+
+`compose(outer, inner)` combines two operators into the map
+`outer(inner(v))` and requires `outer.shape[1] == inner.shape[0]`.
+`matmat` instead applies one operator to several vector columns; it does not
+compose operators.
+
+The current operator API is real-valued and does not support complex-valued
+operators. `LinearizedOperator` is not a JAX pytree, so do not pass it as a
+dynamic argument to `jax.jit`. It can be captured in a transformed function's
+closure or constructed inside that function.
 
 ---
 

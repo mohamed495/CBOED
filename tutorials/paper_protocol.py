@@ -48,6 +48,18 @@ Usage
 -----
     pixi run -e gpu python tutorials/paper_protocol.py --lambdas 0.0 0.75
     pixi run -e gpu python tutorials/paper_protocol.py --n-repeats 10
+    pixi run -e gpu python tutorials/paper_protocol.py --benchmark tidal
+
+Benchmarks
+----------
+``--benchmark burgers`` (default, ``cboed.benchmarks``) or ``--benchmark tidal``
+(``cboed.benchmarks_tidal``: idealized version of Trappler 2021 ch. 4 --
+bottom roughness per sediment region + tidal-amplitude perturbations,
+``zeta`` observed at ``(site, snapshot)`` pairs). For ``tidal``: ``lambda`` is
+the homotopy tangent model -> full model, the GO QoI is the friction with the
+tide as nuisance, and figures ``01a``/``01b``/``03_selection_stability`` are
+drawn on the sediment map (``cboed.viz.tidal``) instead of a 1D field. Outputs
+and caches default to ``figures_protocol_tidal``/``.cache_protocol_tidal``.
 """
 
 import argparse
@@ -64,16 +76,8 @@ import numpy as np
 
 jax.config.update("jax_enable_x64", False)
 
-from cboed.benchmarks import (
-    DOMAIN,
-    N,
-    SENSOR_BUDGETS,
-    SIGMA_OBS_MATRIX,
-    forward,
-    make_model,
-    make_prior,
-    build_qoi,
-)
+import cboed.benchmarks as burgers_bench
+import cboed.benchmarks_tidal as tidal_bench
 from cboed.bounds.base import DiagnosticMatrices
 from cboed.bounds.bounds import conservative_bounds, incremental_bounds
 from cboed.bounds.diagnostics.approximation_based import approximation_noise, approximation_signal
@@ -91,6 +95,7 @@ from cboed.viz import bounds as vb
 from cboed.viz import designs as vd
 from cboed.viz import fields as vf
 from cboed.viz import spectrum as vs
+from cboed.viz import tidal as vt
 from cboed.viz.style import save, use_style
 
 logger = logging.getLogger(__name__)
@@ -118,7 +123,35 @@ def case_display_name(case: str) -> str:
     return "go"
 
 
-X = np.linspace(DOMAIN[0], DOMAIN[1], N + 2)[1:-1]
+# -- benchmark-dependent globals, set by configure_benchmark() --------------------
+# N: observation dimension; N_PARAM: parameter (eta) dimension -- equal for
+# Burgers (theta = initial condition, y = final state), not for the tidal case.
+BENCHMARK = None
+N = N_PARAM = None
+SENSOR_BUDGETS = SIGMA_OBS_MATRIX = None
+forward = make_model = make_prior = build_qoi = None
+X = None
+BENCHMARKS = ("burgers", "tidal")
+
+
+def configure_benchmark(name: str):
+    """Bind the protocol to ``cboed.benchmarks`` (Burgers) or ``cboed.benchmarks_tidal``."""
+    global BENCHMARK, N, N_PARAM, SENSOR_BUDGETS, SIGMA_OBS_MATRIX
+    global forward, make_model, make_prior, build_qoi, X
+    BENCHMARK = name
+    bench = {"burgers": burgers_bench, "tidal": tidal_bench}[name]
+    N, SENSOR_BUDGETS, SIGMA_OBS_MATRIX = bench.N, bench.SENSOR_BUDGETS, bench.SIGMA_OBS_MATRIX
+    forward, make_model, make_prior, build_qoi = (
+        bench.forward, bench.make_model, bench.make_prior, bench.build_qoi,
+    )
+    if name == "burgers":
+        N_PARAM = N
+        X = np.linspace(bench.DOMAIN[0], bench.DOMAIN[1], N + 2)[1:-1]
+    else:
+        N_PARAM = bench.N_PARAM
+        X = None  # 2D: figures use the maps of cboed.viz.tidal instead
+
+
 QOI_TYPE = None
 QOI_H = None
 SIGMA_XI_QOI = None
@@ -133,8 +166,8 @@ def configure_qoi(qoi_type: str):
     QOI_TYPE = qoi_type
     QOI_H, SIGMA_XI_QOI, N_QOI = build_qoi(qoi_type)
     if qoi_type == "nuisance":
-        B_QOI = jnp.eye(N)[:N_QOI]
-        X_QOI = X[:N_QOI]
+        B_QOI = jnp.eye(N_PARAM)[:N_QOI]
+        X_QOI = X[:N_QOI] if X is not None else None
     else:
         B_QOI = None
         X_QOI = None
@@ -445,8 +478,10 @@ CACHE_SCHEMA_VERSION = 4  # bump if cached protocol outputs change -- invalidate
 def cache_path(cache_dir, lambda_, case, eig_full_mode, budgets, qoi_type=None):
     qoi_type = QOI_TYPE if qoi_type is None else qoi_type
     budget_key = "-".join(str(int(budget)) for budget in budgets)
+    # no prefix for Burgers: keeps the existing caches valid
+    prefix = "" if BENCHMARK == "burgers" else f"{BENCHMARK}_"
     return cache_dir / (
-        f"protocol_v{CACHE_SCHEMA_VERSION}_{qoi_type}_{eig_full_mode}_"
+        f"{prefix}protocol_v{CACHE_SCHEMA_VERSION}_{qoi_type}_{eig_full_mode}_"
         f"budgets_{budget_key}_lambda_{lambda_:.2f}_{case}.npz"
     )
 
@@ -487,6 +522,8 @@ def load_or_compute(lambda_, case, cache_dir, force, **kwargs):
 
 def fig_reconstruction_standard(once_standard_lambda0, out: Path, m_design: int = 5, fmt: str = "png"):
     """Full field, prior/posterior/``theta_true`` -- no QoI zone (this is the standard case)."""
+    if BENCHMARK == "tidal":
+        return fig_reconstruction_tidal(once_standard_lambda0, "standard", out, m_design, fmt)
     Sigma_Y, Sigma_Y_given_theta, methods_diag = once_standard_lambda0
     Sigma_signal, Sigma_noise = methods_diag["gradient"]
 
@@ -505,8 +542,8 @@ def fig_reconstruction_standard(once_standard_lambda0, out: Path, m_design: int 
     mu_post = inference._mu(y, prior.mu, design)
     Gamma_post = inference._cov(prior.mu, design)
 
-    post = mu_post + jr.normal(k_post, (200, N)) @ np.linalg.cholesky(
-        np.asarray(Gamma_post) + 1e-10 * np.eye(N)
+    post = mu_post + jr.normal(k_post, (200, N_PARAM)) @ np.linalg.cholesky(
+        np.asarray(Gamma_post) + 1e-10 * np.eye(N_PARAM)
     ).T
 
     save(
@@ -526,6 +563,8 @@ def fig_reconstruction_go(once_go_lambda0, out: Path, m_design: int = 5, fmt: st
     the prior outside it (the GO design has no reason to inform what it was
     never asked to reconstruct).
     """
+    if BENCHMARK == "tidal":
+        return fig_reconstruction_tidal(once_go_lambda0, "go", out, m_design, fmt)
     Sigma_Y, Sigma_Y_given_theta, methods_diag = once_go_lambda0
     Sigma_signal, Sigma_noise = methods_diag["gradient"]
 
@@ -544,8 +583,8 @@ def fig_reconstruction_go(once_go_lambda0, out: Path, m_design: int = 5, fmt: st
     mu_post = inference._mu(y, prior.mu, design)
     Gamma_post = inference._cov(prior.mu, design)
 
-    post = mu_post + jr.normal(k_post, (200, N)) @ np.linalg.cholesky(
-        np.asarray(Gamma_post) + 1e-10 * np.eye(N)
+    post = mu_post + jr.normal(k_post, (200, N_PARAM)) @ np.linalg.cholesky(
+        np.asarray(Gamma_post) + 1e-10 * np.eye(N_PARAM)
     ).T
     qoi_span = None if QOI_TYPE == "energy" else (float(X[0]), float(X[N_QOI - 1]))
 
@@ -557,6 +596,53 @@ def fig_reconstruction_go(once_go_lambda0, out: Path, m_design: int = 5, fmt: st
             title=title,
         ),
         out / f"01b_reconstruction_{case_display_name('go')}_lambda_0.00.{fmt}",
+    )
+
+
+def fig_reconstruction_tidal(once_lambda0, case, out: Path, m_design: int = 5, fmt: str = "png"):
+    """Tidal benchmark, ``lambda=0``: design on the sediment map + per-parameter
+    prior/posterior against Trappler's truth (``ETA_TRUTH``, Table 4.1).
+
+    Same posterior machinery as the Burgers figures (``inference._mu``/``_cov``
+    on the full ``eta``); in the GO case the friction parameters (the QoI) are
+    shaded, the tidal perturbations (the nuisance) are not.
+    """
+    Sigma_Y, Sigma_Y_given_theta, methods_diag = once_lambda0
+    Sigma_signal, _ = methods_diag["gradient"]
+    prior, model, u, likelihood, inference, _ = build_case(0.0, case)
+    design = greedy_schur(jnp.asarray(Sigma_signal), jnp.asarray(Sigma_Y_given_theta), m_design).design
+
+    eta_true = jnp.asarray(tidal_bench.ETA_TRUTH)
+    y = model(eta_true, design) + jr.normal(jr.key(42), (len(design),)) * jnp.sqrt(
+        jnp.diag(SIGMA_OBS_MATRIX)[design]
+    )
+    mu_post = inference._mu(y, prior.mu, design)
+    Gamma_post = inference._cov(prior.mu, design)
+
+    label = case_display_name(case)
+    tag = "01a" if case == "standard" else "01b"
+    names = [rf"$\log z_b$ {r}" for r in tidal_bench.REGIONS] + [
+        rf"$u_{{{c}}}$" for c in tidal_bench.CONSTITUENTS
+    ]
+    save(
+        vt.plot_parameter_reconstruction(
+            names, np.asarray(prior.mu), np.sqrt(np.diag(np.asarray(prior.prior.Sigma))),
+            np.asarray(mu_post), np.sqrt(np.clip(np.diag(np.asarray(Gamma_post)), 0, None)),
+            np.asarray(eta_true), n_qoi=N_QOI if case == "go" else None,
+            title=rf"{label}, $\lambda=0$, $m={m_design}$",
+        ),
+        out / f"{tag}_reconstruction_{label}_lambda_0.00.{fmt}",
+    )
+    design = np.asarray(design)
+    save(
+        vt.plot_design_map(
+            tidal_bench.bathymetry(), tidal_bench.wet_mask(), tidal_bench.region_map(),
+            tidal_bench.REGIONS, tidal_bench.observation_cells(),
+            tidal_bench.site_of(design), tidal_bench.N_RECORDS,
+            design_records=tidal_bench.record_of(design),
+            title=rf"i-SNR design, {label}, $\lambda=0$, $m={m_design}$",
+        ),
+        out / f"{tag}_design_map_{label}_lambda_0.00.{fmt}",
     )
 
 
@@ -598,8 +684,8 @@ def fig_histogram_energy_posterior(
         y = y_full[design]
         mu_post = inference._mu(y, prior.mu, design)
         Gamma_post = inference._cov(prior.mu, design)
-        L_post = jnp.linalg.cholesky(Gamma_post + 1e-10 * jnp.eye(N))
-        eta_post = mu_post + jr.normal(k_post, (n_samples, N)) @ L_post.T
+        L_post = jnp.linalg.cholesky(Gamma_post + 1e-10 * jnp.eye(N_PARAM))
+        eta_post = mu_post + jr.normal(k_post, (n_samples, N_PARAM)) @ L_post.T
         theta_samples[label] = np.asarray(jnp.sum(eta_post**2, axis=1))
 
     prior_samples = prior.sample(k_prior, n_samples)
@@ -681,6 +767,21 @@ def fig_spectrum(all_once, budgets, out: Path, fmt: str = "png"):
 def fig_selection_stability(lambda_, case, selection_frequency, budgets, n_repeats, out: Path, fmt: str = "png"):
     """Selection frequencies of the two gradient-route SNR designs."""
     label = case_display_name(case)
+    if BENCHMARK == "tidal":
+        # site-major observation index -> site: sum over the snapshots of each
+        # site, at the largest budget
+        n_rec = tidal_bench.N_RECORDS
+        per_site = np.asarray(selection_frequency)[:, -1, :].reshape(2, -1, n_rec).sum(axis=2)
+        save(
+            vt.plot_site_selection_frequency(
+                tidal_bench.wet_mask(), tidal_bench.region_map(), tidal_bench.REGIONS,
+                tidal_bench.observation_cells(), per_site,
+                [f"{s}, $m={max(budgets)}$" for s in STRATEGY_LABELS],
+                title=rf"Sensor-selection stability -- {label}, $\lambda={lambda_}$",
+            ),
+            out / f"03_selection_stability_{label}_lambda_{lambda_:.2f}.{fmt}",
+        )
+        return
     save(
         vd.plot_selection_frequency(
             X,
@@ -750,6 +851,11 @@ def fig_boxplots(per_method_all, budgets, out: Path, fmt: str = "png"):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument(
+        "--benchmark", choices=BENCHMARKS, default="burgers",
+        help="'burgers' (cboed.benchmarks) or 'tidal' (cboed.benchmarks_tidal: idealized"
+             " Trappler 2021 ch. 4 bottom-friction problem; GO = friction as QoI, tide as nuisance).",
+    )
     p.add_argument("--lambdas", type=float, nargs="+", default=list(LAMBDAS_PROTOCOL))
     p.add_argument("--cases", type=str, nargs="+", default=list(CASES), choices=CASES)
     p.add_argument("--n-repeats", type=int, default=1)
@@ -760,7 +866,8 @@ def main():
     p.add_argument("--nmc-n-inner", type=int, default=50000)
     p.add_argument("--nmc-n-inner-theta", type=int, default=5000)
     p.add_argument("--nmc-n-inner-marginal", type=int, default=50000)
-    p.add_argument("--budgets", type=int, nargs="+", default=list(SENSOR_BUDGETS))
+    p.add_argument("--budgets", type=int, nargs="+", default=None,
+                   help="Sensor budgets (default: the benchmark's SENSOR_BUDGETS).")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument(
         "--eig-full-mode", choices=("certified", "mc"), default="certified",
@@ -811,8 +918,10 @@ def main():
              " first point downstream that forces materialization). Increase if the GPU has"
              " headroom (faster), decrease if it still OOMs.",
     )
-    p.add_argument("--out", default="figures_protocol")
-    p.add_argument("--cache", default=".cache_protocol")
+    p.add_argument("--out", default=None,
+                   help="Default: figures_protocol (burgers), figures_protocol_tidal (tidal).")
+    p.add_argument("--cache", default=None,
+                   help="Default: .cache_protocol (burgers), .cache_protocol_tidal (tidal).")
     p.add_argument("--force", action="store_true")
     p.add_argument(
         "--format", choices=("png", "pdf"), default="png",
@@ -825,6 +934,14 @@ def main():
              " DEBUG adds noisier third-party (JAX/matplotlib) messages too.",
     )
     args = p.parse_args()
+    configure_benchmark(args.benchmark)
+    suffix = "" if args.benchmark == "burgers" else f"_{args.benchmark}"
+    args.out = args.out or f"figures_protocol{suffix}"
+    args.cache = args.cache or f".cache_protocol{suffix}"
+    if args.budgets is None:
+        args.budgets = list(SENSOR_BUDGETS)
+    if args.benchmark == "tidal" and args.go_type != "nuisance":
+        raise ValueError("The tidal benchmark only defines --go-type nuisance (friction as QoI).")
     configure_qoi(args.go_type)
     if args.go_type == "energy" and any(lambda_ != 0.0 for lambda_ in args.lambdas):
         raise ValueError("The noiseless energy protocol currently requires --lambdas 0.0.")
