@@ -43,3 +43,7 @@ CLAUDE.md
 run.sh
 *.stdout
 *.stderr
+samudra.py
+prototype_barber_agakov.py
+ltfp_352_experiments.py
+variational.py

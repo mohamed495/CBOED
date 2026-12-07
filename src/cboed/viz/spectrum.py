@@ -263,7 +263,9 @@ def plot_log_generalized_spectrum(alpha, beta, title=""):
     return fig
 
 
-def plot_suboptimality_vs_lambda(ms, inc_by_lambda, cons_by_lambda, title=""):
+def plot_suboptimality_vs_lambda(
+    ms, inc_by_lambda, cons_by_lambda, title="", param_label=r"\lambda"
+):
     r"""Plot incremental/conservative sub-optimality constants vs budget, one pair of curves
     per ``lambda``.
 
@@ -281,6 +283,8 @@ def plot_suboptimality_vs_lambda(ms, inc_by_lambda, cons_by_lambda, title=""):
         shape ``(M,)`` matching `ms` -- same keys in both dicts.
     title : str, optional
         Axes title.
+    param_label : str, default=r"\lambda"
+        LaTeX name of the swept parameter (the dict keys), used in the legend.
 
     Returns
     -------
@@ -313,7 +317,7 @@ def plot_suboptimality_vs_lambda(ms, inc_by_lambda, cons_by_lambda, title=""):
         ax.plot(ms, cons_by_lambda[lam], "s--", ms=4, lw=1.8, color=color)
 
     lambda_handles = [
-        Line2D([0], [0], color=colors[lam], lw=1.8, label=rf"$\lambda={lam}$") for lam in lams
+        Line2D([0], [0], color=colors[lam], lw=1.8, label=rf"${param_label}={lam}$") for lam in lams
     ]
     style_handles = [
         Line2D(
@@ -338,7 +342,7 @@ def plot_suboptimality_vs_lambda(ms, inc_by_lambda, cons_by_lambda, title=""):
         ),
     ]
     legend_lambda = ax.legend(
-        handles=lambda_handles, fontsize=7, loc="center left", title=r"$\lambda$"
+        handles=lambda_handles, fontsize=7, loc="center left", title=rf"${param_label}$"
     )
     ax.add_artist(legend_lambda)
     ax.legend(handles=style_handles, fontsize=7, loc="upper center")
@@ -355,6 +359,7 @@ def plot_spectrum_vs_lambda(
     beta_by_lambda,
     title="",
     max_modes=15,
+    param_label=r"\lambda",
     noise_floor=1e-12,
     linthresh=0.1,
 ):
@@ -378,6 +383,8 @@ def plot_spectrum_vs_lambda(
 
     title : str, optional
         Figure suptitle.
+    param_label : str, default=r"\lambda"
+        LaTeX name of the swept parameter (the dict keys), used in the legend.
 
     max_modes : int, optional
         Maximum number of modes shown, by default 15.
@@ -451,7 +458,7 @@ def plot_spectrum_vs_lambda(
             log_alpha = np.where(np.abs(log_alpha) < noise_floor, 0.0, log_alpha)
             log_beta = np.where(np.abs(log_beta) < noise_floor, 0.0, log_beta)
 
-        label = rf"$\lambda={lam}$"
+        label = rf"${param_label}={lam}$"
 
         axes[0].plot(
             idx,

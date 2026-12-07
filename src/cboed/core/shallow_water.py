@@ -58,13 +58,6 @@ class TidalShallowWater(ForwardModel):
     snapshot times, ordered **site-major** (all records of site 0, then all
     records of site 1, ...): observation index ``s * n_records + r``.
 
-    ``lambda_`` is a homotopy parameter, not a PDE coefficient:
-    ``G_lambda = G_lin + lambda_ (G - G_lin)`` where ``G_lin`` is the affine
-    tangent of the full model ``G`` at ``eta_ref``. ``theta`` enters ``G``
-    through ``C_d``, so ``G`` is non-linear in ``eta`` whatever the PDE terms
-    kept; the homotopy is what makes ``lambda_ = 0`` exactly linear (Rem. 2.2)
-    and ``lambda_ = 1`` the full physical model.
-
     Parameters
     ----------
     bathymetry : array, shape (ny, nx)
@@ -101,11 +94,6 @@ class TidalShallowWater(ForwardModel):
         Horizontal eddy viscosity ``A_h`` (m^2/s).
     obs_cells : array of int, shape (n_sites, 2)
         ``(j, i)`` indices of the observed (wet) cells.
-    lambda_ : float
-        Homotopy parameter, in ``[0, 1]``.
-    eta_ref : array, shape (n_parameters,)
-        Linearization point of the homotopy (typically the prior mean).
-        Required when ``lambda_ != 1``.
     advection : bool, default=True
         Keep the non-linear momentum advection term.
     min_log_ratio : float, default=1.0
@@ -133,8 +121,6 @@ class TidalShallowWater(ForwardModel):
         ramp_time,
         viscosity,
         obs_cells,
-        lambda_,
-        eta_ref=None,
         advection=True,
         min_log_ratio=1.0,
     ):
@@ -147,7 +133,6 @@ class TidalShallowWater(ForwardModel):
             dt=dt,
             ramp_time=ramp_time,
             viscosity=viscosity,
-            lambda_=lambda_,
             advection=advection,
             min_log_ratio=min_log_ratio,
         )
@@ -189,21 +174,7 @@ class TidalShallowWater(ForwardModel):
         self.b_v = jnp.concatenate([b[:1], 0.5 * (b[:-1] + b[1:]), b[-1:]], axis=0)
         self.y_boundary = (jnp.arange(self.ny) + 0.5) / self.ny
 
-        if lambda_ != 1.0:
-            if eta_ref is None:
-                raise ValueError("eta_ref is required when lambda_ != 1.")
-            self.eta_ref = jnp.asarray(eta_ref, dtype=float)
-            self.y_ref = self._physics(self.eta_ref)
-            self.J_ref = jax.jacfwd(self._physics)(self.eta_ref)
-        else:
-            self.eta_ref = None if eta_ref is None else jnp.asarray(eta_ref, dtype=float)
-
     # -- hyperparameters --------------------------------------------------------
-
-    @property
-    def lambda_(self) -> float:
-        """Homotopy parameter (``0``: tangent model, ``1``: full model)."""
-        return self._hyperparameters["lambda_"]
 
     @property
     def dt(self) -> float:
@@ -292,7 +263,9 @@ class TidalShallowWater(ForwardModel):
     def _laplacian(a, dx, dy):
         """Five-point Laplacian with zero-gradient (edge-replicated) padding."""
         p = jnp.pad(a, 1, mode="edge")
-        return (p[1:-1, 2:] - 2 * a + p[1:-1, :-2]) / dx**2 + (p[2:, 1:-1] - 2 * a + p[:-2, 1:-1]) / dy**2
+        return (p[1:-1, 2:] - 2 * a + p[1:-1, :-2]) / dx**2 + (
+            p[2:, 1:-1] - 2 * a + p[:-2, 1:-1]
+        ) / dy**2
 
     @staticmethod
     def _centered_grad(a, dx, dy):
@@ -320,7 +293,9 @@ class TidalShallowWater(ForwardModel):
         # -- u momentum, with the new zeta
         z_ghost = self._boundary_elevation(t + dt, u_env)
         z_left = jnp.concatenate([z_ghost[:, None], zeta], axis=1)
-        dzdx = jnp.concatenate([(z_left[:, 1:] - z_left[:, :-1]) / dx, jnp.zeros((self.ny, 1))], axis=1)
+        dzdx = jnp.concatenate(
+            [(z_left[:, 1:] - z_left[:, :-1]) / dx, jnp.zeros((self.ny, 1))], axis=1
+        )
         v_pad = jnp.pad(v, ((0, 0), (1, 1)), mode="edge")
         v_at_u = 0.25 * (v_pad[:-1, :-1] + v_pad[:-1, 1:] + v_pad[1:, :-1] + v_pad[1:, 1:])
         z_u = jnp.concatenate([0.5 * (z_left[:, :-1] + z_left[:, 1:]), zeta[:, -1:]], axis=1)
@@ -392,20 +367,11 @@ class TidalShallowWater(ForwardModel):
         _, snaps = jax.lax.scan(record, state, jnp.arange(self.n_records))
         return snaps
 
-    def _physics(self, eta: Float[Array, " n_param"]) -> Float[Array, " n_obs"]:
-        """Full (non-linear) map ``G : eta -> zeta`` at the sites, site-major."""
+    def _forward(self, eta: Float[Array, " n_param"]) -> Float[Array, " n_obs"]:
+        """Map ``G : eta -> zeta`` at the sites, site-major."""
         snaps = self.simulate(eta)  # (n_records, ny, nx)
         obs = snaps[:, self.obs_cells[:, 0], self.obs_cells[:, 1]]  # (n_records, n_sites)
         return obs.T.reshape(-1)
-
-    def _forward(self, eta: Float[Array, " n_param"]) -> Float[Array, " n_obs"]:
-        """Homotopy ``G_lambda = G_lin + lambda_ (G - G_lin)``."""
-        if self.lambda_ == 1.0:
-            return self._physics(eta)
-        lin = self.y_ref + self.J_ref @ (eta - self.eta_ref)
-        if self.lambda_ == 0.0:
-            return lin
-        return lin + self.lambda_ * (self._physics(eta) - lin)
 
     # -- ForwardModel interface ----------------------------------------------------
 
@@ -414,7 +380,7 @@ class TidalShallowWater(ForwardModel):
         theta: Float[Array, " n_param"],
         design: Int[Array, " n_design"] | None = None,
     ) -> Float[Array, " n_obs"]:
-        r"""Evaluate ``G_lambda(eta)``, optionally restricted to ``design``.
+        r"""Evaluate ``G(eta)``, optionally restricted to ``design``.
 
         Parameters
         ----------
@@ -437,7 +403,9 @@ class TidalShallowWater(ForwardModel):
         """Matrix-free tangent of :meth:`_forward` at ``theta0`` (as :class:`Burgers`)."""
         y0, tangent = jax.linearize(self._forward, theta0)
         transpose_fn = jax.linear_transpose(tangent, theta0)
-        return LinearizedOperator(tangent, lambda w: transpose_fn(w)[0], (y0.shape[0], theta0.shape[0]))
+        return LinearizedOperator(
+            tangent, lambda w: transpose_fn(w)[0], (y0.shape[0], theta0.shape[0])
+        )
 
     def jacobian_operator(
         self,

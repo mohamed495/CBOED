@@ -38,11 +38,15 @@ Goal-oriented case: the QoI is ``theta`` (the friction), ``u`` is the
 nuisance -- ``h(eta) = eta[:N_REGIONS]``, same structure as the Burgers
 ``"nuisance"`` QoI.
 
-``lambda``
-----------
-Homotopy between the tangent model at the prior mean (``lambda = 0``, exactly
-linear, Rem. 2.2) and the full model (``lambda = 1``), see
-:class:`cboed.core.shallow_water.TidalShallowWater`.
+Sweep: prior width ``theta_std``, not a model parameter
+--------------------------------------------------------
+``theta`` is a PDE *coefficient* (it enters through ``C_d``), so the map
+``eta -> zeta`` is non-linear whatever the PDE terms kept: there is no
+physical setting in which it is exactly linear. What controls how far it is
+from linear **over the prior** is the prior width on ``theta``: a narrow prior
+(the friction is already well known) makes ``G`` nearly linear on its
+support, a wide one (``THETA_STD = 2``, Trappler's box) strongly non-linear.
+``THETA_STDS`` is the sweep used by ``tutorials/tidal_protocol.py``.
 
 Observation
 -----------
@@ -91,7 +95,8 @@ N_PARAM = N_REGIONS + N_CONSTITUENTS
 # -- prior -------------------------------------------------------------------
 THETA_MIN, THETA_MAX = np.log(1e-5), np.log(5e-2)
 THETA_MEAN = 0.5 * (THETA_MIN + THETA_MAX)
-THETA_STD = 2.0
+THETA_STD = 2.0  # reference width (~ Trappler's box at +/- 2 std)
+THETA_STDS = (0.25, 0.5, 1.0, 2.0)
 U_MEAN, U_STD = 0.5, np.sqrt(1 / 12)
 ETA_TRUTH = np.concatenate([np.log(ZB_TRUTH), np.full(N_CONSTITUENTS, 0.5)])
 
@@ -99,8 +104,7 @@ ETA_TRUTH = np.concatenate([np.log(ZB_TRUTH), np.full(N_CONSTITUENTS, 0.5)])
 SITE_STRIDE = 3
 SIGMA_OBS = 0.02  # m -- altimetry / tide-gauge order of magnitude
 
-# -- sweeps ------------------------------------------------------------------
-LAMBDAS = (0.0, 0.25, 0.5, 1.0)
+# -- sensor budgets -----------------------------------------------------------
 SENSOR_BUDGETS = (5, 10, 15, 20, 25)
 
 
@@ -153,10 +157,15 @@ def region_map() -> np.ndarray:
 
 
 def observation_cells() -> np.ndarray:
-    """Candidate sites: wet cells on a ``SITE_STRIDE`` sub-grid, shape ``(n_sites, 2)`` of ``(j, i)``."""
+    """Candidate sites: wet cells on a ``SITE_STRIDE`` sub-grid.
+
+    Returns an array of shape ``(n_sites, 2)`` holding ``(j, i)`` indices.
+    """
     wet = wet_mask()
     off = SITE_STRIDE // 2
-    jj, ii = np.meshgrid(np.arange(off, NY, SITE_STRIDE), np.arange(off, NX, SITE_STRIDE), indexing="ij")
+    jj, ii = np.meshgrid(
+        np.arange(off, NY, SITE_STRIDE), np.arange(off, NX, SITE_STRIDE), indexing="ij"
+    )
     cells = np.stack([jj.ravel(), ii.ravel()], axis=1)
     return cells[wet[cells[:, 0], cells[:, 1]]]
 
@@ -193,14 +202,21 @@ def prior_mean() -> jnp.ndarray:
     return jnp.concatenate([jnp.full(N_REGIONS, THETA_MEAN), jnp.full(N_CONSTITUENTS, U_MEAN)])
 
 
-def make_prior() -> GaussianPrior:
-    """Independent Gaussian prior on ``eta = (theta, u)`` (see module docstring)."""
-    std = jnp.concatenate([jnp.full(N_REGIONS, THETA_STD), jnp.full(N_CONSTITUENTS, U_STD)])
+def make_prior(theta_std: float = THETA_STD) -> GaussianPrior:
+    """Independent Gaussian prior on ``eta = (theta, u)`` (see module docstring).
+
+    Parameters
+    ----------
+    theta_std : float, default=THETA_STD
+        Prior standard deviation of each ``theta_k = log z_b``. The mean and
+        the prior on ``u`` do not change.
+    """
+    std = jnp.concatenate([jnp.full(N_REGIONS, theta_std), jnp.full(N_CONSTITUENTS, U_STD)])
     return GaussianPrior(prior=_FiniteGaussian(mu=prior_mean(), Sigma=jnp.diag(std**2)))
 
 
-def make_model(lambda_: float, advection: bool = True) -> TidalShallowWater:
-    """Build the tidal forward model, homotopy linearized at the prior mean."""
+def make_model(advection: bool = True) -> TidalShallowWater:
+    """Build the tidal forward model."""
     return TidalShallowWater(
         bathymetry=bathymetry(),
         wet=wet_mask(),
@@ -220,15 +236,13 @@ def make_model(lambda_: float, advection: bool = True) -> TidalShallowWater:
         ramp_time=RAMP_TIME,
         viscosity=VISCOSITY,
         obs_cells=observation_cells(),
-        lambda_=lambda_,
-        eta_ref=prior_mean(),
         advection=advection,
     )
 
 
-def forward(lambda_: float):
+def forward():
     """Undesigned forward map ``eta -> zeta`` at every ``(site, record)``."""
-    model = make_model(lambda_)
+    model = make_model()
     return lambda eta: model(eta, None)
 
 

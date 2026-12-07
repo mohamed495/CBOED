@@ -1,4 +1,7 @@
-"""Safety net for the tidal benchmark (`cboed.benchmarks_tidal`) -- counterpart of `test_bench.py`."""
+"""Safety net for the tidal benchmark (`cboed.benchmarks_tidal`).
+
+Counterpart of `test_bench.py` for Burgers.
+"""
 
 import jax
 import jax.numpy as jnp
@@ -7,12 +10,11 @@ import numpy as np
 import pytest  # type: ignore
 
 import cboed.benchmarks_tidal as bt
-from cboed.bounds.diagnostics.sample_based import sample_Sigma_Y
 
 
 @pytest.fixture(scope="module")
 def full_model():
-    return bt.make_model(1.0)
+    return bt.make_model()
 
 
 def test_geometry():
@@ -44,21 +46,30 @@ def test_truth_is_sensible(full_model):
     assert float(jnp.linalg.norm(J[:, 0])) < 0.1 * bt.SIGMA_OBS
 
 
-def test_prior_mean_is_homotopy_fixed_point():
-    eta = bt.prior_mean()
-    np.testing.assert_allclose(bt.make_model(0.0)(eta), bt.make_model(1.0)(eta), atol=1e-10)
+@pytest.mark.parametrize("theta_std", bt.THETA_STDS)
+def test_prior_width(theta_std):
+    """Only the `theta` block of the prior covariance follows `theta_std`."""
+    std = np.sqrt(np.diag(np.asarray(bt.make_prior(theta_std).prior.Sigma)))
+    np.testing.assert_allclose(std[: bt.N_REGIONS], theta_std)
+    np.testing.assert_allclose(std[bt.N_REGIONS :], bt.U_STD)
 
 
-def test_lg_reference_at_lambda_zero():
-    """At `lambda=0` the model is affine: `Sigma_Y = Sigma_obs + J Gamma J^T` exactly."""
-    prior = bt.make_prior()
-    model = bt.make_model(0.0)
-    J = model.J_ref
-    exact = bt.SIGMA_OBS_MATRIX + J @ prior.prior.Sigma @ J.T
-    sampled = sample_Sigma_Y(bt.forward(0.0), prior, bt.SIGMA_OBS_MATRIX, jr.key(0), 20_000)
-    rel = float(jnp.linalg.norm(sampled - exact) / jnp.linalg.norm(exact))
-    print(f"\nrelative error on Sigma_Y = {rel:.3e}")
-    assert rel < 0.05
+def test_narrow_prior_is_nearly_linear(full_model):
+    """The sweep's premise: the non-linearity of `G` over the prior grows with `theta_std`.
+
+    Measured as the RMS gap between `G` and its tangent at the prior mean,
+    over a few prior draws, relative to `sigma_obs`.
+    """
+    mean = bt.prior_mean()
+    y0, J = full_model(mean), full_model.jacobian(mean)
+    gaps = []
+    for theta_std in (0.25, 2.0):
+        etas = bt.make_prior(theta_std).sample(jr.key(0), 8)
+        G = jax.vmap(full_model)(etas)
+        lin = y0 + (etas - mean) @ J.T
+        gaps.append(float(jnp.sqrt(jnp.mean((G - lin) ** 2))) / bt.SIGMA_OBS)
+    print(f"\nnon-linearity / sigma_obs: theta_std=0.25 -> {gaps[0]:.3f}, 2.0 -> {gaps[1]:.3f}")
+    assert gaps[0] < 0.1 * gaps[1]
 
 
 @pytest.mark.slow

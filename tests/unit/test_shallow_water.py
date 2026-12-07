@@ -10,7 +10,7 @@ from cboed.core.shallow_water import TidalShallowWater
 NY, NX = 6, 8
 
 
-def _model(lambda_, eta_ref=None, **overrides):
+def _model(**overrides):
     wet = np.ones((NY, NX), dtype=bool)
     wet[4:, 6:] = False  # a bit of land
     region_map = np.zeros((NY, NX), dtype=int)
@@ -34,8 +34,6 @@ def _model(lambda_, eta_ref=None, **overrides):
         ramp_time=1800.0,
         viscosity=100.0,
         obs_cells=np.array([[1, 1], [2, 5], [3, 3]]),
-        lambda_=lambda_,
-        eta_ref=eta_ref,
     )
     kwargs.update(overrides)
     return TidalShallowWater(**kwargs)
@@ -46,7 +44,7 @@ ETA0 = jnp.array([-7.0, -5.0, 0.5, 0.5])
 
 @pytest.fixture(scope="module")
 def full():
-    return _model(1.0)
+    return _model()
 
 
 def test_shapes_and_properties(full):
@@ -57,7 +55,7 @@ def test_shapes_and_properties(full):
     assert full.n_obs == 6
     assert full.dim == 2
     assert full.nt == 80
-    assert full.T == pytest.approx(80 * 60.0)
+    assert pytest.approx(80 * 60.0) == full.T
     np.testing.assert_allclose(full.record_times, [3600.0, 4800.0])
     assert full(ETA0).shape == (6,)
     assert full.simulate(ETA0).shape == (2, NY, NX)
@@ -84,34 +82,20 @@ def test_design_restricts(full):
     np.testing.assert_array_equal(full(ETA0, design), full(ETA0)[design])
 
 
-def test_lambda_zero_is_affine():
-    m0 = _model(0.0, eta_ref=ETA0)
-    a, b = ETA0 + jnp.array([1.0, -0.5, 0.2, 0.1]), ETA0 + jnp.array([-2.0, 1.0, -0.3, 0.4])
-    np.testing.assert_allclose(m0(0.5 * (a + b)), 0.5 * (m0(a) + m0(b)), atol=1e-10)
-    np.testing.assert_allclose(m0(ETA0), _model(1.0)(ETA0), atol=1e-10)
-
-
-def test_homotopy_interpolates():
-    eta = ETA0 + jnp.array([1.5, -1.0, 0.3, -0.2])
-    g0 = _model(0.0, eta_ref=ETA0)(eta)
-    g1 = _model(1.0)(eta)
-    g_half = _model(0.5, eta_ref=ETA0)(eta)
-    np.testing.assert_allclose(g_half, 0.5 * (g0 + g1), atol=1e-10)
-    assert float(jnp.linalg.norm(g1 - g0)) > 0.0  # G is genuinely non-linear
-
-
-def test_eta_ref_required():
-    with pytest.raises(ValueError, match="eta_ref"):
-        _model(0.5)
+def test_nonlinear_in_friction(full):
+    """`theta` is a PDE coefficient: `G` is not affine in it."""
+    a, b = ETA0.at[0].add(1.0), ETA0.at[0].add(-1.0)
+    mid = full(ETA0)
+    assert float(jnp.linalg.norm(mid - 0.5 * (full(a) + full(b)))) > 1e-8
 
 
 def test_invalid_geometry():
     wet = np.ones((NY, NX), dtype=bool)
     wet[0, 0] = False
     with pytest.raises(ValueError, match="west"):
-        _model(1.0, wet=wet)
+        _model(wet=wet)
     with pytest.raises(ValueError, match="observed"):
-        _model(1.0, obs_cells=np.array([[5, 7]]))
+        _model(obs_cells=np.array([[5, 7]]))
 
 
 def test_jacobian_matches_finite_differences(full):
