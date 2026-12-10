@@ -354,6 +354,7 @@ def plot_suboptimality_vs_lambda(
     fig.tight_layout()
     return fig
 
+
 def plot_spectrum_vs_lambda(
     alpha_by_lambda,
     beta_by_lambda,

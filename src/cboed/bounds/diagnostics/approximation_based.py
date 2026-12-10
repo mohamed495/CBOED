@@ -17,6 +17,39 @@ where ``f`` is a denoiser (:mod:`cboed.bounds.diagnostics.denoisers`).
   drawn for ``Sigma_Y``. No Jacobian, no MCMC.
 * **Estimator, not a bound.** ``R_f`` upper-bounds ``E[Cov(u|Y)]``: well
   defined (Prop. 3) but not guaranteed in the sense of Thm 2.1.
+
+Two estimators of the gap ``Sigma_obs - R_f``
+---------------------------------------------
+The proof of Prop. 3 (App. G) shows, for any affine ``l``,
+``R_f = E[(u - l(Y))^{⊗2}] - E[(l(Y) - f(Y))^{⊗2}]``. Taking ``l(Y) = Y``
+(affine), the first term is exactly ``Sigma_obs``, hence
+
+.. math::
+    \Sigma_{\rm obs} - R_f = E\big[(Y - f(Y))^{\otimes 2}\big],
+    \qquad
+    \Sigma^{(F)}_{\rm signal} = \Sigma_{\rm obs}\,
+        E\big[(Y - f(Y))^{\otimes 2}\big]^{-1}\,\Sigma_{\rm obs}.
+
+* ``estimator="residual"`` (default, E1): ``Sigma_obs - R_f`` with ``R_f``
+  from samples -- a difference of two nearly equal matrices. In the
+  directions where the signal dominates the noise, the true gap is tiny
+  (``~ sigma^4 / c``) and estimation noise makes it indefinite: the result is
+  frequently not positive definite (:func:`assemble_from_residual` raises).
+* ``estimator="gap"`` (E2): ``E[(Y - f(Y))^{⊗2}]`` estimated directly --
+  positive semi-definite **by construction**, and it does not need ``u``.
+  Requires ``n_samples >= n_obs`` to be invertible. Since only ``Y`` enters,
+  the noise can be redrawn several times on the same ``u`` to increase the
+  sample count (useful for data-driven ``u``, where ``u`` samples are scarce).
+
+The identity is exact when ``f`` is the least-squares projection onto a
+class containing the identity map. For an estimated ``f`` it holds up to the
+estimation error of ``f``. Measured on Burgers (affine ``f``, 10-sensor
+designs, bounds of order 4.5 nats): the error on ``1/2 logdet`` is mostly
+seed variance (std 0.9 / 0.17 / 0.07 nat at ``N = 2e3 / 2e4 / 1e5``), plus a
+small **positive** bias (``+0.5 / +0.07 / +0.06`` nat): ``Sigma_signal`` is
+slightly over-estimated, which makes the incremental lower bound slightly
+optimistic at small ``N``. With E1 the same runs were not positive definite
+at all.
 """
 
 import jax
@@ -139,12 +172,100 @@ def assemble_from_residual(
     return 0.5 * (out + out.T)
 
 
+@jax.jit
+@jaxtyped(typechecker=beartype)
+def denoiser_gap(
+    denoiser: Denoiser,
+    Y_samples: Float[Array, "n_samples n_obs"],
+    features: Float[Array, "n_samples n_feat"],
+) -> Float[Array, "n_obs n_obs"]:
+    r"""Estimate the gap ``Sigma_obs - R`` directly (estimator E2).
+
+    .. math::
+        D_f = \frac1N \sum_i (Y^{(i)} - f(\mathrm{features}^{(i)}))^{\otimes 2}
+
+    Parameters
+    ----------
+    denoiser : Denoiser
+        Trained approximation ``f`` of ``E[u|features]``.
+    Y_samples : Float[Array, "n_samples n_obs"]
+        Observations ``Y^{(i)}``.
+    features : Float[Array, "n_samples n_feat"]
+        The denoiser's inputs (``Y`` for ``f``, ``(Y, theta)`` concatenated
+        for ``g``).
+
+    Returns
+    -------
+    Float[Array, "n_obs n_obs"]
+        ``D_f``, symmetrized, positive semi-definite by construction.
+
+    Notes
+    -----
+    Equals ``Sigma_obs - R_f`` when ``f`` is the least-squares projection onto
+    a class containing ``Y -> Y`` (see the module docstring). Valid for ``g``
+    too: ``Y -> Y`` is also an affine function of ``(Y, theta)``.
+    """
+    d = Y_samples - jax.vmap(denoiser)(features)
+    out = d.T @ d / d.shape[0]
+    return 0.5 * (out + out.T)
+
+
+@jaxtyped(typechecker=beartype)
+def assemble_from_gap(
+    D: Float[Array, "n_obs n_obs"],
+    Sigma_obs: Float[Array, "n_obs n_obs"],
+) -> Float[Array, "n_obs n_obs"]:
+    r"""Assemble ``Sigma^{(N,F)}_signal`` (or ``_noise``) from a gap -- Prop. 3, E2.
+
+    .. math::
+        \Sigma^{(N,F)} = \Sigma_{\rm obs}\, D^{-1}\, \Sigma_{\rm obs}
+
+    Parameters
+    ----------
+    D : Float[Array, "n_obs n_obs"]
+        Gap estimate from :func:`denoiser_gap`.
+    Sigma_obs : Float[Array, "n_obs n_obs"]
+        Observation noise covariance.
+
+    Returns
+    -------
+    Float[Array, "n_obs n_obs"]
+        The assembled matrix, symmetrized.
+
+    Raises
+    ------
+    ValueError
+        If ``D`` is numerically singular -- typically fewer samples than
+        observations (``rank D <= n_samples``). Redraw the noise on the same
+        ``u`` samples to increase the count.
+    """
+    eig = jnp.linalg.eigvalsh(D)
+    if not eig[0] > 1e-12 * eig[-1]:
+        raise ValueError(
+            f"The gap estimate D is singular (lambda_min = {float(eig[0]):.2e}, "
+            f"lambda_max = {float(eig[-1]):.2e}): fewer samples than observations? "
+            "Redraw the noise on the same u samples to increase the count."
+        )
+    out = Sigma_obs @ jnp.linalg.solve(D, Sigma_obs)
+    return 0.5 * (out + out.T)
+
+
+def _assemble(denoiser, u_samples, Y_samples, features, Sigma_obs, estimator):
+    if estimator == "residual":
+        R = denoiser_residual(denoiser, u_samples, features)
+        return assemble_from_residual(R, Sigma_obs, u_samples.shape[0])
+    if estimator == "gap":
+        return assemble_from_gap(denoiser_gap(denoiser, Y_samples, features), Sigma_obs)
+    raise ValueError(f"estimator must be 'residual' or 'gap', got {estimator!r}")
+
+
 @jaxtyped(typechecker=beartype)
 def approximation_signal(
     denoiser: Denoiser,
     u_samples: Float[Array, "n_samples n_obs"],
     Y_samples: Float[Array, "n_samples n_obs"],
     Sigma_obs: Float[Array, "n_obs n_obs"],
+    estimator: str = "residual",
 ) -> Float[Array, "n_obs n_obs"]:
     r"""Compute ``Sigma^{(N,F)}_signal`` via an already-trained denoiser ``f : Y -> u(eta)``.
 
@@ -159,6 +280,11 @@ def approximation_signal(
         Observations ``Y^{(i)}``, the denoiser's inputs.
     Sigma_obs : Float[Array, "n_obs n_obs"]
         Observation noise covariance.
+    estimator : {"residual", "gap"}, optional
+        How ``Sigma_obs - R_f`` is estimated (see the module docstring).
+        ``"residual"`` (default): from ``R_f``. ``"gap"``: directly as
+        ``E[(Y - f(Y))^{⊗2}]``, positive by construction; ``u_samples`` is then
+        unused.
 
     Returns
     -------
@@ -166,8 +292,7 @@ def approximation_signal(
         ``Sigma^{(N,F)}_signal``, an estimator (not certified) of the signal
         diagnostic matrix.
     """
-    R_f = denoiser_residual(denoiser, u_samples, Y_samples)
-    return assemble_from_residual(R_f, Sigma_obs, u_samples.shape[0])
+    return _assemble(denoiser, u_samples, Y_samples, Y_samples, Sigma_obs, estimator)
 
 
 @jaxtyped(typechecker=beartype)
@@ -177,6 +302,7 @@ def approximation_noise(
     Y_samples: Float[Array, "n_samples n_obs"],
     theta_samples: Float[Array, "n_samples n_param"],
     Sigma_obs: Float[Array, "n_obs n_obs"],
+    estimator: str = "residual",
 ) -> Float[Array, "n_obs n_obs"]:
     r"""Compute ``Sigma^{(N,G)}_noise`` via an already-trained ``g : (Y, theta) -> u(eta)``.
 
@@ -193,6 +319,9 @@ def approximation_noise(
         the denoiser's inputs.
     Sigma_obs : Float[Array, "n_obs n_obs"]
         Observation noise covariance.
+    estimator : {"residual", "gap"}, optional
+        As in :func:`approximation_signal`; ``"gap"`` uses
+        ``E[(Y - g(Y, theta))^{⊗2}]``.
 
     Returns
     -------
@@ -207,5 +336,4 @@ def approximation_noise(
     ``gap_h``.
     """
     features = jnp.concatenate([Y_samples, theta_samples], axis=1)
-    R_g = denoiser_residual(denoiser, u_samples, features)
-    return assemble_from_residual(R_g, Sigma_obs, u_samples.shape[0])
+    return _assemble(denoiser, u_samples, Y_samples, features, Sigma_obs, estimator)

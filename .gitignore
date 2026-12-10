@@ -27,14 +27,8 @@ slurm-*.out
 .idea/
 *.swp
 
-PyBOED_Architecture*
-CBOED_Architecture.md
-CBOED_bounds_design.md
-CBOED_Architecture_v3.md
-CBOED_recap_session.md
 *.png
 .cache
-PyBOED_Architecture_2.md
 *.npz
 .cache
 .cache_protocol
@@ -47,3 +41,5 @@ samudra.py
 prototype_barber_agakov.py
 ltfp_352_experiments.py
 variational.py
+CBOED.pdf
+data/

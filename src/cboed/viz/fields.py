@@ -362,7 +362,6 @@ def plot_energy_posterior_histograms(
     return fig
 
 
-
 def plot_contraction(x, prior_std, posterior_std, sensors=None):
     r"""Plot the local contraction ratio ``sigma_post / sigma_prior``.
 
