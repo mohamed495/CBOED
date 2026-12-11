@@ -10,7 +10,13 @@ requires = ["hatchling"]
 # Main pixi entry
 [tool.pixi.workspace]
 channels = ["conda-forge"]
-platforms = ["linux-64"]
+# Two named linux-64 platforms: CUDA is declared only on the second one, so
+# that machines without a GPU (laptop, cluster login nodes) can install every
+# environment except `gpu`. See README, section GPU.
+platforms = [
+  { name = "linux-64-cpu", platform = "linux-64" },
+  { name = "linux-64-cuda", platform = "linux-64", cuda = "12.9" },
+]
 # Editable installs
 [tool.pixi.pypi-dependencies]
 cboed = { path = ".", editable = true }
@@ -35,20 +41,25 @@ cftime = ">=1.6.6,<2"
 pooch = ">=1.9.0,<2"
 netcdf4 = ">=1.7.4,<2"
 [tool.pixi.environments]
-default = { solve-group = "default" }
-test = { features = ["test"], solve-group = "default" }
-dev = { features = ["dev"], solve-group = "default" }
+# Every CPU environment carries the `cpu` feature (platform linux-64-cpu, no
+# CUDA requirement). Without it, pixi 0.71 asks for __cuda on every
+# environment as soon as one platform declares CUDA -- tested.
+default = { features = ["cpu"], solve-group = "default" }
+test = { features = ["cpu", "test"], solve-group = "default" }
+dev = { features = ["cpu", "dev"], solve-group = "default" }
 # surrogates sort du solve-group "default" : ses dependances lourdes
 # (flax/pytorch) ne doivent pas contraindre la resolution CPU commune.
-surrogates = { features = ["surrogates"] }
-# Pas de feature/environnement "gpu" ici, volontairement : sur pixi 0.71, tout
-# environnement qui depend de jaxlib-cuda rend le fichier non solvable sur une
-# machine sans GPU des qu'on invoque N'IMPORTE QUEL environnement (pixi
-# resout/valide tous les environnements declares, pas seulement celui demande)
-# -- confirme deux fois sur ce poste de dev (GPU integre Intel, pas de CUDA) :
-# meme apres avoir retire system-requirements, `pixi run -e test` echouait en
-# essayant de resoudre "gpu". Garder la config GPU locale et non commitee sur
-# la machine qui a le GPU (voir README, section GPU).
+surrogates = { features = ["cpu", "surrogates"] }
+# GPU (CUDA 12.9 build of jaxlib): installable only on a machine with an
+# NVIDIA driver >= 12.9, e.g. a GRICAD/Bigfoot GPU node. CUDA 12.9 rather than
+# 13: CUDA 13 dropped Volta GPUs (V100 on Bigfoot).
+gpu = { features = ["gpu"] }
+[tool.pixi.feature.cpu]
+platforms = ["linux-64-cpu"]
+[tool.pixi.feature.gpu]
+platforms = ["linux-64-cuda"]
+[tool.pixi.feature.gpu.dependencies]
+jaxlib = { version = "==0.10.2", build = "cuda129*" }
 [tool.pixi.feature.surrogates.dependencies]
 flax = "*"
 pytorch = "*"

@@ -101,48 +101,56 @@ Optional (neural surrogates):
 pixi install --environment surrogates
 ```
 
-(Currently broken -- see "Troubleshooting pixi on GRICAD" below.)
-
 ### GPU (CUDA cluster, e.g. GRICAD)
 
 No line in `cboed` forces `jax` onto the CPU (`jax_enable_x64` is the only
-global config, in `cboed/__init__.py`) -- placing `jaxlib`'s CUDA build in the
-environment is enough, no code change needed. `jax`/`jaxlib` 0.10.2 has a
-matching `cuda129` build on `conda-forge`.
+global config, in `cboed/__init__.py`): installing `jaxlib`'s CUDA build is
+enough, no code change needed.
 
-**Do this directly on the cluster, not on a machine without a GPU.** pixi
-0.71.1 ties CUDA-capable virtual packages (`__cuda`) to the *platform*
-(`linux-64`), not to an individual feature or environment: adding a `gpu`
-feature with `system-requirements = { cuda = "12.9" }` to this repo's
-`pyproject.toml` makes **every** environment on `linux-64` -- including
-`test`, used for local dev -- require a CUDA-capable machine to install,
-even if that environment never touches `jaxlib-cuda`. Tested and confirmed on
-this dev machine (no GPU): `test` stopped installing as soon as that feature
-was added, before any GPU-specific dependency was even requested.
+**The GPU setup is committed and shared.** The same `pyproject.toml` and
+`pixi.lock` are used on the laptop and on the cluster -- do not edit them
+locally on the cluster, or the two copies diverge.
 
-Practical consequence: keep the GPU setup **local to the cluster checkout**
-(uncommitted change, or a dedicated branch never merged back) rather than in
-the shared `pyproject.toml` this laptop also uses:
+How it works (`pyproject.toml`):
+
+- two named platforms, both `linux-64`: `linux-64-cpu` (no requirement) and
+  `linux-64-cuda` (declares `cuda = "12.9"`);
+- every CPU environment (`default`, `test`, `dev`, `surrogates`) carries the
+  `cpu` feature, restricted to `linux-64-cpu`;
+- the `gpu` environment carries the `gpu` feature, restricted to
+  `linux-64-cuda`, with `jaxlib==0.10.2` built for CUDA 12.9.
+
+Why it is done this way (tested with pixi 0.71.1):
+
+- As soon as one platform declares CUDA, pixi requires `__cuda` for **every**
+  environment that is not explicitly restricted to a CUDA-free platform --
+  hence the `cpu` feature. Without it, `pixi install -e test` fails on any
+  machine without a GPU.
+- The older `system-requirements = { cuda = ... }` table had the same
+  platform-wide effect, which is why the GPU setup used to be kept local to
+  the cluster. Do not reintroduce it.
+- CUDA **12.9**, not 13: CUDA 13 dropped Volta GPUs (Tesla V100, the GPUs of
+  GRICAD/Bigfoot). A driver reporting `CUDA Version: 13.0` in `nvidia-smi`
+  runs CUDA 12.9 builds fine.
+
+Usage:
 
 ```bash
-# on the cluster, in your checkout
-pixi add --feature gpu "jaxlib=0.10.2=cuda129*"
-pixi run --environment gpu python -c "import jax; print(jax.devices())"
-```
+# any machine: CPU environments, as usual
+pixi install -e test
 
-If `nvidia-smi` reports a different driver version than 12.9, adjust the
-version constraint (`pixi search -c conda-forge "jaxlib=0.10.2=*cuda*"` lists
-the available builds).
-
-The `gpu` environment can only be installed **from a GPU node**, not from the
-login node (pixi prints `Skipping environment(s) that do not support the
-current platform: gpu` there). Open an interactive job first:
-
-```bash
+# on a GPU node only (the login node has no GPU: pixi refuses with
+# "the environment 'gpu' does not support 'linux-64' on this machine")
 oarsub -I -l /nodes=1/gpu=1,walltime=01:00:00 --project <your_project>
-cd /home-bigfoot/<login>/CBOED
+cd ~/CBOED
 pixi install -e gpu
+pixi run -e gpu python -c "import jax; print(jax.devices())"   # expect CudaDevice(id=0)
 ```
+
+On a machine without a GPU, `pixi install -e gpu` failing is expected. To
+change the CUDA build, edit both the `cuda = "..."` of `linux-64-cuda` and
+the `jaxlib` build string, then run `pixi lock` and commit
+(`pixi search -c conda-forge "jaxlib=0.10.2=*cuda*"` lists the builds).
 
 #### Troubleshooting pixi on GRICAD
 
@@ -157,38 +165,43 @@ pixi install -e gpu
   login node has no internet access, copy `~/.pixi/bin/pixi` from another
   machine with `scp`.
 
-**`The environment directory seems to have moved!`.** The home directory is
-reachable through two paths (`/home/<login>` and `/home-bigfoot/<login>`), and
-pixi environments store the absolute path they were created in. Switching
-between the two makes pixi reinstall the environments every time.
+**`unknown environment 'gpu'`.** The checkout is out of date (older
+`pyproject.toml` without the `gpu` environment): update it with `git pull`.
 
-- Always work from the same, real path (check with `pwd -P` or
-  `realpath ~/CBOED`), in the terminal **and** in OAR scripts.
-- To clean up once, reinstall every environment from the lock file:
+**`The environment directory seems to have moved!`.** pixi environments
+store the absolute path they were created in. The same home directory can
+appear under different paths depending on the cluster you log in from (for
+example `/home/<login>` on Bigfoot and `/home-bigfoot/<login>` seen from
+Dahu). Switching between them makes pixi reinstall the environments every
+time.
+
+- Always use the checkout from the same cluster and the same path (check
+  with `realpath ~/CBOED`), in the terminal **and** in OAR scripts.
+- To clean up once, reinstall the environments from the lock file:
 
   ```bash
-  cd /home-bigfoot/<login>/CBOED
+  cd ~/CBOED
   rm -rf .pixi/envs        # installed environments only -- keep pixi.lock
   pixi install -e test
   pixi install -e dev
   ```
 
-  Install environments one by one rather than with `pixi install --all`: see
-  the `surrogates` issue below.
-
 **`WARN cache ... is on a network/parallel filesystem`.** Harmless: the home
 is on a network filesystem, so pixi moves its download cache to `/tmp` for
 the run.
 
-**`[system-requirements]` table is deprecated.** Harmless warning about the
-cluster-local `gpu` feature. Leave it as long as the GPU environment works.
+**`git status` shows `ahead N` with `Merge branch 'main'` commits.** Commits
+were made on the cluster and then merged by `git pull`, so the cluster copy
+diverged from GitHub. Avoid committing on the cluster; make changes on the
+laptop, push, then `git pull` on the cluster. To realign a diverged cluster
+copy, keep a backup branch first, then reset to GitHub (this discards local
+commits and uncommitted changes):
 
-**`Failed to build pytorch==1.0.2` (environment `surrogates`).** Known bug in
-`pyproject.toml`: the `surrogates` dependency group lists `"pytorch"`, but on
-PyPI the package is named `torch` (`pytorch` is a placeholder that refuses to
-install). The conda-forge dependency `pytorch = "*"` is correct. The
-`surrogates` environment is not needed for the paper; until the group is
-fixed, do not install it (avoid `pixi install --all`).
+```bash
+git branch backup-$(date +%F)
+git fetch origin
+git reset --hard origin/main
+```
 
 Example OAR job script:
 
@@ -199,7 +212,7 @@ Example OAR job script:
 #OAR --project <your_project>
 
 export PATH="$HOME/.pixi/bin:$PATH"
-cd /home-bigfoot/<login>/CBOED
+cd ~/CBOED
 pixi run -e gpu python tutorials/paper_protocol.py --format pdf
 ```
 
