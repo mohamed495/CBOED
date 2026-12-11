@@ -76,7 +76,7 @@ furo = ">=2025.12.19,<2026"
 [dependency-groups]
 test = ["pytest", "pytest-cov"]
 dev = ["ruff", "sphinx", "myst-parser", "furo"]
-surrogates = ["flax", "pytorch"]
+surrogates = ["flax", "torch"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
