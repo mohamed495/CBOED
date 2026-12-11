@@ -930,7 +930,6 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/zict-3.0.0-pyhd8ed1ab_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zipp-4.1.0-pyhcf101f3_0.conda
       - pypi: ./
-      - pypi: https://files.pythonhosted.org/packages/ee/67/f403d4ae6e9cd74b546ee88cccdb29b8415a9c1b3d80aebeb20c9ea91d96/pytorch-1.0.2.tar.gz
   test:
     channels:
     - url: https://conda.anaconda.org/conda-forge/
@@ -7310,7 +7309,3 @@ packages:
 - pypi: ./
   name: cboed
   requires_python: '>=3.11'
-- pypi: https://files.pythonhosted.org/packages/ee/67/f403d4ae6e9cd74b546ee88cccdb29b8415a9c1b3d80aebeb20c9ea91d96/pytorch-1.0.2.tar.gz
-  name: pytorch
-  version: 1.0.2
-  sha256: a6915d372c085a02eceebf59d16cbcc18a2693ac3487a53e3cc8be31fee65079

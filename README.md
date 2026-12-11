@@ -101,6 +101,8 @@ Optional (neural surrogates):
 pixi install --environment surrogates
 ```
 
+(Currently broken -- see "Troubleshooting pixi on GRICAD" below.)
+
 ### GPU (CUDA cluster, e.g. GRICAD)
 
 No line in `cboed` forces `jax` onto the CPU (`jax_enable_x64` is the only
@@ -131,6 +133,75 @@ pixi run --environment gpu python -c "import jax; print(jax.devices())"
 If `nvidia-smi` reports a different driver version than 12.9, adjust the
 version constraint (`pixi search -c conda-forge "jaxlib=0.10.2=*cuda*"` lists
 the available builds).
+
+The `gpu` environment can only be installed **from a GPU node**, not from the
+login node (pixi prints `Skipping environment(s) that do not support the
+current platform: gpu` there). Open an interactive job first:
+
+```bash
+oarsub -I -l /nodes=1/gpu=1,walltime=01:00:00 --project <your_project>
+cd /home-bigfoot/<login>/CBOED
+pixi install -e gpu
+```
+
+#### Troubleshooting pixi on GRICAD
+
+**`pixi: command not found`.** Check `ls ~/.pixi/bin/pixi`.
+
+- If the file exists, pixi is installed but not on the `PATH`. This is typical
+  inside an OAR job, which does not always read `~/.bashrc`. Add
+  `export PATH="$HOME/.pixi/bin:$PATH"` to `~/.bashrc` **and** at the top of
+  every OAR job script.
+- If the file does not exist, install the same version as on the dev machine:
+  `curl -fsSL https://pixi.sh/install.sh | PIXI_VERSION=v0.71.1 bash`. If the
+  login node has no internet access, copy `~/.pixi/bin/pixi` from another
+  machine with `scp`.
+
+**`The environment directory seems to have moved!`.** The home directory is
+reachable through two paths (`/home/<login>` and `/home-bigfoot/<login>`), and
+pixi environments store the absolute path they were created in. Switching
+between the two makes pixi reinstall the environments every time.
+
+- Always work from the same, real path (check with `pwd -P` or
+  `realpath ~/CBOED`), in the terminal **and** in OAR scripts.
+- To clean up once, reinstall every environment from the lock file:
+
+  ```bash
+  cd /home-bigfoot/<login>/CBOED
+  rm -rf .pixi/envs        # installed environments only -- keep pixi.lock
+  pixi install -e test
+  pixi install -e dev
+  ```
+
+  Install environments one by one rather than with `pixi install --all`: see
+  the `surrogates` issue below.
+
+**`WARN cache ... is on a network/parallel filesystem`.** Harmless: the home
+is on a network filesystem, so pixi moves its download cache to `/tmp` for
+the run.
+
+**`[system-requirements]` table is deprecated.** Harmless warning about the
+cluster-local `gpu` feature. Leave it as long as the GPU environment works.
+
+**`Failed to build pytorch==1.0.2` (environment `surrogates`).** Known bug in
+`pyproject.toml`: the `surrogates` dependency group lists `"pytorch"`, but on
+PyPI the package is named `torch` (`pytorch` is a placeholder that refuses to
+install). The conda-forge dependency `pytorch = "*"` is correct. The
+`surrogates` environment is not needed for the paper; until the group is
+fixed, do not install it (avoid `pixi install --all`).
+
+Example OAR job script:
+
+```bash
+#!/bin/bash
+#OAR -n cboed
+#OAR -l /nodes=1/gpu=1,walltime=04:00:00
+#OAR --project <your_project>
+
+export PATH="$HOME/.pixi/bin:$PATH"
+cd /home-bigfoot/<login>/CBOED
+pixi run -e gpu python tutorials/paper_protocol.py --format pdf
+```
 
 ---
 
