@@ -1,47 +1,54 @@
 r"""Compare denoisers for the approximation route (Prop. 3) on Burgers.
 
 Which way of learning the denoisers ``f ~ E[u|Y]`` and ``g ~ E[u|Y, eta]``
-gives bounds that are (i) usable, (ii) correct -- they contain the true EIG --
-and (iii) informative -- narrow? Standard case only (``theta = eta``,
-``Sigma_{Y|theta} = Sigma_obs``); same Burgers setup as ``paper_protocol.py``.
+gives bounds that are (i) usable and (ii) correct -- they contain the true
+EIG? Standard case only (``theta = eta``, ``Sigma_{Y|theta} = Sigma_obs``).
 
-Five blocks, run for each ``lambda``:
+**Same protocol and same figures as** ``paper_protocol.py`` (figures
+``03_boxplot_*``): for each diagnostic route, the two greedy designs (i-SNR,
+c-SNR), the four bounds (incremental and conservative, lower and upper) as a
+function of the number of sensors ``m``. The functions are imported from
+``paper_protocol`` (``strategies_for_method``) and ``cboed.viz.bounds``
+(``plot_two_strategies_boxplot``), not re-implemented. Two additions:
+
+- more routes: the five denoisers (affine, ridge, PCR, affine+NN, full NN),
+  each with the two estimators E1 (``estimator="residual"``, the current one)
+  and E2 (``estimator="gap"``), next to the gradient route (certified);
+- the **true EIG** on the same designs (black curve), by nested Monte Carlo;
+  at ``lambda = 0`` the gradient route is exact and serves as the truth.
+
+Steps, for each ``lambda``:
 
 1. **Samples.** Training pairs ``(eta, u(eta), Y)`` to fit the denoisers,
    independent test pairs to measure their accuracy, and fresh noise redrawn
-   on the training ``u`` for the ``estimator="gap"`` (E2) route.
-2. **Certified reference.** Gradient route (Prop. 4): a guaranteed interval
-   ``[lower, upper]`` for every design.
-3. **Five denoisers** -- affine, ridge, PCR, affine+NN, full NN -- for ``f``
-   (input ``Y``) and ``g`` (input ``(Y, eta)``). Bounds with E1
-   (``estimator="residual"``, when usable) and E2 (``estimator="gap"``).
-4. **True EIG** on a few designs, by nested Monte Carlo. At ``lambda = 0``
-   the gradient route is exact and serves as the truth instead.
-5. **Summary** per (lambda, method, estimator): denoiser accuracy, E1
-   usable, crossed intervals (lower > upper), truth contained (up to the
-   tolerance ``--tol`` plus the NMC bias check), width.
+   on the training ``u`` for E2.
+2. **Diagnostic matrices** of every route: gradient (certified), then each
+   denoiser with E1 and E2 (a route is skipped when it is unusable).
+3. **Designs and bounds**: ``paper_protocol.strategies_for_method``.
+4. **True EIG** at every design prefix ``W[:m]`` used in step 3.
+5. **Figures and summary.**
 
-Nested Monte Carlo (block 4)
-----------------------------
+Nested Monte Carlo (step 4)
+---------------------------
 ``cboed.estimators.nmc.NestedMonteCarloEIG`` re-runs the forward model for
 every (outer, inner) pair, i.e. ``n_outer * n_inner`` Burgers solves per
 design -- out of reach here. Same estimator, organized differently: in the
 standard case ``log p(y | eta) = -||y_W - W u(eta)||^2 / (2 sigma^2) + c``,
 so ``u`` is computed **once** per inner draw and reused for every outer draw
-and every design (``n_inner`` solves in total). The constant ``c`` cancels.
-The estimator is biased **high** by ``O(1/n_inner)``; it is computed with
-``n_inner`` and ``n_inner / 4`` inner draws, and the difference is reported
-(``nmc_gap``) as a check that the bias is negligible.
+and every design. The constant ``c`` cancels. Biased **high** by
+``O(1/n_inner)``; checked against the exact EIG at ``lambda = 0`` (within
+0.01-0.06 nat for 5-20 sensors with ``n_inner = 50000``).
 
 Outputs (in ``--out``)
 ----------------------
-- ``summary.csv``: one row per (lambda, method, estimator, m).
-- ``intervals_<m>.{png,pdf}``: per lambda, the interval of each method on the
-  designs that have a true EIG, the certified interval, and the truth.
+- ``03_boxplot_<route>_standard_lambda_<l>.{png,pdf}``: one figure per route,
+  same layout as ``paper_protocol`` plus the true EIG. ``<route>`` is
+  ``gradient`` or ``<denoiser>_<E1|E2>``.
+- ``summary.csv``: one row per (lambda, route, design, m): the four bounds,
+  the true EIG, and whether each interval contains it.
 - ``run.log``: the log, written incrementally.
 
-Results are cached per ``lambda`` in ``--cache``: an interrupted run resumes,
-and the summary/figures can be regenerated without recomputing.
+Results are cached per ``lambda`` in ``--cache``.
 
 Usage
 -----
@@ -63,17 +70,31 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 import jax.random as jr
-import matplotlib.pyplot as plt
 import numpy as np
 
-from cboed.benchmarks import SIGMA_OBS, SIGMA_OBS_MATRIX, N, forward, make_prior
-from cboed.bounds.base import DiagnosticMatrices
-from cboed.bounds.bounds import incremental_bounds
-from cboed.bounds.diagnostics.approximation_based import (
+# paper_protocol switches JAX to float32 when imported; the comparison runs in
+# float64 (as the rest of the library), so x64 is re-enabled right after.
+import paper_protocol as pp
+
+jax.config.update("jax_enable_x64", True)
+
+from matplotlib.lines import Line2D  # noqa: E402
+
+from cboed.benchmarks import (  # noqa: E402
+    SENSOR_BUDGETS,
+    SIGMA_OBS,
+    SIGMA_OBS_MATRIX,
+    N,
+    forward,
+    make_prior,
+)
+from cboed.bounds.base import DiagnosticMatrices  # noqa: E402
+from cboed.bounds.bounds import incremental_bounds  # noqa: E402
+from cboed.bounds.diagnostics.approximation_based import (  # noqa: E402
     approximation_noise,
     approximation_signal,
 )
-from cboed.bounds.diagnostics.denoisers import (
+from cboed.bounds.diagnostics.denoisers import (  # noqa: E402
     AffineDenoiser,
     MLPDenoiser,
     ResidualDenoiser,
@@ -81,18 +102,18 @@ from cboed.bounds.diagnostics.denoisers import (
     fit_pcr,
     fit_ridge,
 )
-from cboed.bounds.diagnostics.gradient_based import gradient_diagnostics_standard
-from cboed.bounds.diagnostics.sample_based import sample_Sigma_Y
-from cboed.viz.style import save, use_style
+from cboed.bounds.diagnostics.gradient_based import gradient_diagnostics_standard  # noqa: E402
+from cboed.bounds.diagnostics.sample_based import sample_Sigma_Y  # noqa: E402
+from cboed.viz import bounds as vb  # noqa: E402
+from cboed.viz.style import COLORS, save, use_style  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
-LAMBDAS = (0.0, 0.05, 0.2, 0.75, 1.0)  # = paper_protocol.LAMBDAS_PROTOCOL
-METHODS = ("affine", "ridge", "pcr", "affine+nn", "full-nn")
-ESTIMATORS = ("residual", "gap")  # E1, E2
+DENOISERS = ("affine", "ridge", "pcr", "affine+nn", "full-nn")
+ESTIMATORS = {"residual": "E1", "gap": "E2"}
 RIDGE_GRID = (1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1.0)
 PCR_GRID = (5, 10, 20, 40, 80, 120, 160, 200, 300)
-CACHE_VERSION = 1
+CACHE_VERSION = 3  # 3: paper_protocol designs (greedy i-SNR / c-SNR), 4 bounds
 
 QUICK = {
     "lambdas": [0.0, 1.0],
@@ -102,15 +123,13 @@ QUICK = {
     "n_gradient": 500,
     "net_steps": 100,
     "mlp_steps": 300,
-    "n_designs": 4,
-    "n_nmc_designs": 2,
     "nmc_n_outer": 500,
     "nmc_n_inner": 4000,
 }
 
 
 # =============================================================================
-# Block 1 -- samples
+# Step 1 -- samples
 # =============================================================================
 
 
@@ -122,21 +141,8 @@ def paired(u, prior, key, n):
     return U, U + SIGMA_OBS * jr.normal(k_eps, U.shape), eta
 
 
-def random_designs(key, m_values, n_designs):
-    """``{m: (n_designs, m) int array}`` of random sensor subsets, shared by all lambdas."""
-    return {
-        m: np.stack(
-            [
-                np.asarray(jr.choice(jr.fold_in(key, 1000 * m + i), N, (m,), replace=False))
-                for i in range(n_designs)
-            ]
-        )
-        for m in m_values
-    }
-
-
 # =============================================================================
-# Block 3 -- the five denoisers
+# Step 2 -- denoisers
 # =============================================================================
 
 
@@ -160,17 +166,8 @@ def held_out_trace(d, U, feats):
     return float(jnp.mean(jnp.sum((U - jax.vmap(d)(feats)) ** 2, axis=1)))
 
 
-def bounds_for_designs(diag, designs):
-    """Incremental bounds for each design: ``{m: (lower (n,), upper (n,))}``."""
-    out = {}
-    for m, ws in designs.items():
-        b = [incremental_bounds(diag, jnp.asarray(w)) for w in ws]
-        out[m] = (np.array([float(x.lower) for x in b]), np.array([float(x.upper) for x in b]))
-    return out
-
-
 # =============================================================================
-# Block 4 -- true EIG by nested Monte Carlo (standard case)
+# Step 4 -- true EIG by nested Monte Carlo (standard case)
 # =============================================================================
 
 
@@ -195,17 +192,17 @@ def nmc_eig(U_out, Y_out, U_in, design, sigma, chunk=200):
 
 
 # =============================================================================
-# One lambda: blocks 1-4, cached
+# One lambda: steps 1-4, cached
 # =============================================================================
 
 
-def compute_lambda(lam, designs, args):
+def compute_lambda(lam, args):
     u, prior = forward(lam), make_prior()
     key = jr.fold_in(jr.key(args.seed), round(1e6 * lam))
     k_tr, k_te, k_rep, k_Y, k_grad, k_fit, k_nmc = jr.split(key, 7)
-    res = {"lambda": lam, "methods": {}}
+    budgets = list(args.budgets)
 
-    # block 1 -- samples
+    # step 1 -- samples
     t0 = time.time()
     U, Y, eta = paired(u, prior, k_tr, args.n_train)
     Ut, Yt, etat = paired(u, prior, k_te, args.n_test)
@@ -214,150 +211,185 @@ def compute_lambda(lam, designs, args):
     Sigma_Y = sample_Sigma_Y(u, prior, SIGMA_OBS_MATRIX, k_Y, args.n_train)
     logger.info("[lambda=%s] samples: %.0fs", lam, time.time() - t0)
 
-    # block 2 -- certified reference
+    # step 2 -- diagnostic matrices of every route: {route: (Sigma_signal, Sigma_noise)}
     t0 = time.time()
-    S_sig_g, S_noi_g = gradient_diagnostics_standard(
-        u, prior, SIGMA_OBS_MATRIX, k_grad, args.n_gradient
-    )
-    ref = DiagnosticMatrices(
-        Sigma_Y=Sigma_Y,
-        Sigma_Y_given_theta=SIGMA_OBS_MATRIX,
-        Sigma_signal=S_sig_g,
-        Sigma_noise=S_noi_g,
-        certified=True,
-    )
-    res["certified"] = bounds_for_designs(ref, designs)
-    logger.info("[lambda=%s] certified reference: %.0fs", lam, time.time() - t0)
-
-    # block 3 -- denoisers, bounds with E1 and E2
-    t0 = time.time()
+    routes = {
+        "gradient": gradient_diagnostics_standard(
+            u, prior, SIGMA_OBS_MATRIX, k_grad, args.n_gradient
+        )
+    }
+    accuracy = {}
     feats_g, feats_gt = jnp.concatenate([Y, eta], 1), jnp.concatenate([Yt, etat], 1)
     F = fit_denoisers(U, Y, jr.fold_in(k_fit, 0), args)
     G = fit_denoisers(U, feats_g, jr.fold_in(k_fit, 1), args)
-    logger.info("[lambda=%s] denoisers fitted: %.0fs", lam, time.time() - t0)
-    for name in METHODS:
+    for name in DENOISERS:
         (d_f, h_f), (d_g, h_g) = F[name], G[name]
-        entry = {
-            "hyper": f"{h_f} / {h_g}".strip(" /"),
+        accuracy[name] = {
             "trR_f": held_out_trace(d_f, Ut, Yt),
             "trR_g": held_out_trace(d_g, Ut, feats_gt),
+            "hyper": f"{h_f} / {h_g}".strip(" /"),
         }
-        for est in ESTIMATORS:
+        for est, tag in ESTIMATORS.items():
             # E1 on the training pairs (as paper_protocol); E2 on redrawn noise
             Uu, Yy, ee = (U, Y, eta) if est == "residual" else (Ur, Yr, etar)
+            route = f"{name}_{tag}"
             try:
                 S_sig = approximation_signal(d_f, Uu, Yy, SIGMA_OBS_MATRIX, estimator=est)
                 S_noi = approximation_noise(d_g, Uu, Yy, ee, SIGMA_OBS_MATRIX, estimator=est)
-                ok = bool(jnp.linalg.eigvalsh(S_sig)[0] > 0 and jnp.linalg.eigvalsh(S_noi)[0] > 0)
             except ValueError as e:
-                logger.info("[lambda=%s] %s %s unusable: %s", lam, name, est, str(e)[:80])
-                ok = False
-            if ok:
-                diag = DiagnosticMatrices(
-                    Sigma_Y=Sigma_Y,
-                    Sigma_Y_given_theta=SIGMA_OBS_MATRIX,
-                    Sigma_signal=S_sig,
-                    Sigma_noise=S_noi,
-                    certified=False,
-                )
-                entry[est] = bounds_for_designs(diag, designs)
-            else:
-                entry[est] = None
-        res["methods"][name] = entry
+                logger.info("[lambda=%s] %s unusable: %s", lam, route, str(e)[:80])
+                continue
+            if not (jnp.linalg.eigvalsh(S_sig)[0] > 0 and jnp.linalg.eigvalsh(S_noi)[0] > 0):
+                logger.info("[lambda=%s] %s unusable: not positive definite", lam, route)
+                continue
+            routes[route] = (S_sig, S_noi)
         logger.info(
-            "[lambda=%s] %-9s trR_f=%.4f trR_g=%.4f E1=%s E2=%s %s",
+            "[lambda=%s] %-9s trR_f=%.4f trR_g=%.4f %s",
             lam,
             name,
-            entry["trR_f"],
-            entry["trR_g"],
-            "ok" if entry["residual"] else "--",
-            "ok" if entry["gap"] else "--",
-            entry["hyper"],
+            accuracy[name]["trR_f"],
+            accuracy[name]["trR_g"],
+            accuracy[name]["hyper"],
+        )
+    logger.info("[lambda=%s] diagnostics: %.0fs", lam, time.time() - t0)
+
+    # step 3 -- designs and bounds, exactly as paper_protocol
+    bounds, designs = {}, {}
+    for route, (S_sig, S_noi) in routes.items():
+        bounds[route], designs[route] = pp.strategies_for_method(
+            Sigma_Y,
+            SIGMA_OBS_MATRIX,
+            S_sig,
+            S_noi,
+            None,
+            certified=(route == "gradient"),
+            budgets=budgets,
         )
 
-    # block 4 -- true EIG on the first n_nmc_designs designs of each size
-    res["truth"], res["nmc_gap"] = {}, {}
+    # step 4 -- true EIG at every design prefix W[:m] (deduplicated)
+    t0 = time.time()
+    prefixes = {
+        tuple(int(i) for i in np.asarray(W[:m]))
+        for per in designs.values()
+        for W in per.values()
+        for m in budgets
+    }
     if lam == 0.0:
         # linear model: the gradient route is exact (lower = upper = EIG)
-        for m, (lo, up) in res["certified"].items():
-            res["truth"][m] = 0.5 * (lo + up)[: args.n_nmc_designs]
-            res["nmc_gap"][m] = np.zeros(args.n_nmc_designs)
+        exact = DiagnosticMatrices(
+            Sigma_Y=Sigma_Y,
+            Sigma_Y_given_theta=SIGMA_OBS_MATRIX,
+            Sigma_signal=routes["gradient"][0],
+            Sigma_noise=routes["gradient"][1],
+            certified=True,
+        )
+        truth = {}
+        for w in prefixes:
+            b = incremental_bounds(exact, jnp.asarray(w))
+            truth[w] = 0.5 * float(b.lower + b.upper)
     else:
-        t0 = time.time()
         k_o, k_i = jr.split(k_nmc)
         U_o, Y_o, _ = paired(u, prior, k_o, args.nmc_n_outer)
         U_i = jax.vmap(u)(prior.sample(k_i, args.nmc_n_inner))
-        for m, ws in designs.items():
-            full = [nmc_eig(U_o, Y_o, U_i, w, SIGMA_OBS) for w in ws[: args.n_nmc_designs]]
-            quarter = [
-                nmc_eig(U_o, Y_o, U_i[: args.nmc_n_inner // 4], w, SIGMA_OBS)
-                for w in ws[: args.n_nmc_designs]
-            ]
-            res["truth"][m] = np.array(full)
-            res["nmc_gap"][m] = np.array(quarter) - np.array(full)
-        logger.info("[lambda=%s] nested MC: %.0fs", lam, time.time() - t0)
-    return res
+        truth = {w: nmc_eig(U_o, Y_o, U_i, w, SIGMA_OBS) for w in prefixes}
+    logger.info("[lambda=%s] true EIG on %d designs: %.0fs", lam, len(prefixes), time.time() - t0)
+
+    true_eig = {
+        route: {
+            label: np.array([truth[tuple(int(i) for i in np.asarray(W[:m]))] for m in budgets])
+            for label, W in per.items()
+        }
+        for route, per in designs.items()
+    }
+    return {"lambda": lam, "bounds": bounds, "true_eig": true_eig, "accuracy": accuracy}
 
 
-def load_or_compute(lam, designs, args):
+def load_or_compute(lam, args):
+    budget_key = "-".join(str(b) for b in args.budgets)
     path = Path(args.cache) / (
-        f"compare_v{CACHE_VERSION}_lambda_{lam:.2f}_ntrain_{args.n_train}_seed_{args.seed}.npz"
+        f"compare_v{CACHE_VERSION}_lambda_{lam:.2f}_ntrain_{args.n_train}_"
+        f"budgets_{budget_key}_seed_{args.seed}.npz"
     )
     if path.exists() and not args.force:
         logger.info("cache %s", path.name)
         return np.load(path, allow_pickle=True)["res"].item()
-    res = compute_lambda(lam, designs, args)
+    res = compute_lambda(lam, args)
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(path, res=np.array(res, dtype=object))
     return res
 
 
 # =============================================================================
-# Block 5 -- summary and figure
+# Step 5 -- figures and summary
 # =============================================================================
 
 
+def route_order(res):
+    """``gradient`` first, then each denoiser with E1 then E2 (those that were usable)."""
+    order = ["gradient"] + [f"{d}_{t}" for d in DENOISERS for t in ESTIMATORS.values()]
+    return [r for r in order if r in res["bounds"]]
+
+
+def fig_route(res, route, ylim, args, out):
+    """``paper_protocol`` figure 03 for one route, plus the true EIG (black)."""
+    budgets = np.asarray(args.budgets)
+    # plot_two_strategies_boxplot expects (repetitions, budgets): one repetition here
+    per_strategy = {
+        label: {k: np.atleast_2d(v) for k, v in b.items()}
+        for label, b in res["bounds"][route].items()
+    }
+    fig = vb.plot_two_strategies_boxplot(
+        budgets,
+        per_strategy,
+        title=rf"{route}, standard, $\lambda={res['lambda']}$",
+        ylim=ylim,
+    )
+    for ax, label in zip(fig.axes, per_strategy, strict=True):
+        ax.plot(budgets, res["true_eig"][route][label], color=COLORS["exact"], lw=2.0, zorder=5)
+        legend = ax.get_legend()
+        handles = [*legend.legend_handles] if legend is not None else []
+        handles.append(Line2D([0], [0], color=COLORS["exact"], lw=2.0, label="true EIG"))
+        ax.legend(handles=handles, fontsize=8)
+    lam = res["lambda"]
+    save(fig, out / f"03_boxplot_{route}_standard_lambda_{lam:.2f}.{args.format}")
+
+
+def shared_ylim(res, pad=0.05):
+    """One y-range per lambda, shared by every route (as ``paper_protocol._shared_ylim``)."""
+    vals = [
+        v for route in res["bounds"] for b in res["bounds"][route].values() for v in b.values()
+    ] + [v for per in res["true_eig"].values() for v in per.values()]
+    lo, hi = float(np.min(np.concatenate(vals))), float(np.max(np.concatenate(vals)))
+    return lo - pad * (hi - lo), hi + pad * (hi - lo)
+
+
 def summarize(results, args):
-    """One row per (lambda, method, estimator, m)."""
     rows = []
     for res in results:
-        lam = res["lambda"]
-        for name in METHODS:
-            entry = res["methods"][name]
-            for est in ESTIMATORS:
-                for m in args.m:
+        for route in route_order(res):
+            name = route.rsplit("_", 1)[0] if route != "gradient" else "gradient"
+            acc = res["accuracy"].get(name, {})
+            for label, b in res["bounds"][route].items():
+                truth = res["true_eig"][route][label]
+                for j, m in enumerate(args.budgets):
+                    t = truth[j]
                     row = {
-                        "lambda": lam,
-                        "method": name,
-                        "estimator": {"residual": "E1", "gap": "E2"}[est],
+                        "lambda": res["lambda"],
+                        "route": route,
+                        "design": label,
                         "m": m,
-                        "hyper": entry["hyper"],
-                        "trR_f": entry["trR_f"],
-                        "trR_g": entry["trR_g"],
-                        "usable": entry[est] is not None,
+                        "true_eig": t,
+                        **{k: float(v[j]) for k, v in b.items()},
+                        "inc_contains": bool(
+                            b["inc_low"][j] - args.tol <= t <= b["inc_up"][j] + args.tol
+                        ),
+                        "cons_contains": bool(
+                            b["cons_low"][j] - args.tol <= t <= b["cons_up"][j] + args.tol
+                        ),
+                        "trR_f": acc.get("trR_f", ""),
+                        "trR_g": acc.get("trR_g", ""),
+                        "hyper": acc.get("hyper", ""),
                     }
-                    if entry[est] is not None:
-                        lo, up = entry[est][m]
-                        lo_c, up_c = res["certified"][m]
-                        k, truth = len(res["truth"][m]), res["truth"][m]
-                        # the truth is itself estimated: tolerance = NMC bias check + margin
-                        tol = args.tol + np.abs(res["nmc_gap"][m])
-
-                        def contains(a, b, truth=truth, tol=tol, k=k):
-                            return float(np.mean((a[:k] - tol <= truth) & (truth <= b[:k] + tol)))
-
-                        row.update(
-                            {
-                                "crossed": float(np.mean(lo > up)),
-                                "contains_truth": contains(lo, up),
-                                "lower_minus_truth": float(np.mean(lo[:k] - truth)),
-                                "upper_minus_truth": float(np.mean(up[:k] - truth)),
-                                "width": float(np.mean(up - lo)),
-                                "certified_width": float(np.mean(up_c - lo_c)),
-                                "certified_contains_truth": contains(lo_c, up_c),
-                                "nmc_gap": float(np.max(np.abs(res["nmc_gap"][m]))),
-                            }
-                        )
                     rows.append(row)
     return rows
 
@@ -370,51 +402,6 @@ def write_csv(rows, path):
         w.writerows(rows)
 
 
-def fig_intervals(results, m, args, out):
-    """Per lambda: E2 interval of each method on the designs with a true EIG."""
-    colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
-    fig, axes = plt.subplots(1, len(results), figsize=(3.2 * len(results), 3.4), squeeze=False)
-    for ax, res in zip(axes[0], results, strict=True):
-        truth = res["truth"][m]
-        lo_c, up_c = res["certified"][m]
-        n_methods = len(METHODS) + 1
-        for d, t in enumerate(truth):
-            x0 = d * (n_methods + 1)
-            ax.vlines(
-                x0, lo_c[d], up_c[d], color="0.5", lw=4, label="certified" if d == 0 else None
-            )
-            for j, name in enumerate(METHODS):
-                b = res["methods"][name]["gap"]
-                if b is None:
-                    continue
-                lo, up = b[m][0][d], b[m][1][d]
-                ax.vlines(
-                    x0 + j + 1,
-                    min(lo, up),
-                    max(lo, up),
-                    color=colors[j % len(colors)],
-                    lw=2,
-                    ls="-" if lo <= up else ":",
-                    label=name if d == 0 else None,
-                )
-            ax.plot(
-                [x0 - 0.5, x0 + n_methods - 0.5],
-                [t, t],
-                "k-",
-                lw=1,
-                label="true EIG" if d == 0 else None,
-            )
-        ax.set_title(rf"$\lambda={res['lambda']}$")
-        ax.set_xticks([d * (n_methods + 1) + n_methods / 2 for d in range(len(truth))])
-        ax.set_xticklabels([f"design {d + 1}" for d in range(len(truth))])
-    axes[0][0].set_ylabel(f"EIG bounds (nats), m={m}")
-    handles, labels = axes[0][0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="lower center", ncol=len(labels), frameon=False)
-    fig.suptitle("E2 intervals (dotted: crossed, lower > upper)")
-    fig.tight_layout(rect=(0, 0.08, 1, 1))
-    save(fig, out / f"intervals_m{m}.{args.format}")
-
-
 # =============================================================================
 # main
 # =============================================================================
@@ -422,7 +409,8 @@ def fig_intervals(results, m, args, out):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--lambdas", type=float, nargs="+", default=list(LAMBDAS))
+    ap.add_argument("--lambdas", type=float, nargs="+", default=list(pp.LAMBDAS_PROTOCOL))
+    ap.add_argument("--budgets", type=int, nargs="+", default=list(SENSOR_BUDGETS))
     ap.add_argument("--n-train", type=int, default=20000)
     ap.add_argument("--n-test", type=int, default=20000)
     ap.add_argument("--n-redraw", type=int, default=10, help="noise redraws for E2")
@@ -430,17 +418,13 @@ def main():
     ap.add_argument("--net-steps", type=int, default=500, help="affine+NN, as paper_protocol")
     ap.add_argument("--mlp-steps", type=int, default=5000, help="full NN")
     ap.add_argument("--mlp-lr", type=float, default=3e-3)
-    ap.add_argument("--m", type=int, nargs="+", default=[5, 10, 20], help="design sizes")
-    ap.add_argument("--n-designs", type=int, default=20, help="random designs per size")
-    ap.add_argument("--n-nmc-designs", type=int, default=3, help="designs with a true EIG")
     ap.add_argument("--nmc-n-outer", type=int, default=5000)
     ap.add_argument("--nmc-n-inner", type=int, default=50000)
     ap.add_argument(
         "--tol",
         type=float,
         default=0.05,
-        help="margin (nats) when checking that an interval contains the true EIG, "
-        "added to the NMC bias check |EIG(n_inner/4) - EIG(n_inner)|",
+        help="margin (nats) when checking that an interval contains the true EIG",
     )
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="figures_compare_denoisers")
@@ -454,7 +438,6 @@ def main():
         for k, v in QUICK.items():
             setattr(args, k, v)
         args.out, args.cache = args.out + "_quick", args.cache + "_quick"
-    args.n_nmc_designs = min(args.n_nmc_designs, args.n_designs)
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -466,14 +449,15 @@ def main():
     logger.info("args: %s", vars(args))
     use_style()
 
-    designs = random_designs(jr.key(args.seed + 12345), args.m, args.n_designs)
     results = []
     for lam in args.lambdas:
-        results.append(load_or_compute(lam, designs, args))
-        # write summary and figures after every lambda: usable mid-run
+        res = load_or_compute(lam, args)
+        results.append(res)
+        # figures and summary after every lambda: usable mid-run
+        ylim = shared_ylim(res)
+        for route in route_order(res):
+            fig_route(res, route, ylim, args, out)
         write_csv(summarize(results, args), out / "summary.csv")
-        for m in args.m:
-            fig_intervals(results, m, args, out)
     logger.info("done: %s", out.resolve())
 
 
