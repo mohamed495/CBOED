@@ -60,6 +60,7 @@ platforms = ["linux-64-cpu"]
 platforms = ["linux-64-cuda"]
 [tool.pixi.feature.gpu.dependencies]
 jaxlib = { version = "==0.10.2", build = "cuda129*" }
+ipykernel = ">=7.4.0,<8"
 [tool.pixi.feature.surrogates.dependencies]
 flax = "*"
 pytorch = "*"
